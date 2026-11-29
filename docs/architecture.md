@@ -69,6 +69,13 @@ always sees the installed Pi version, and that path builds the bound summary
 instructions and the post-compaction notice (`src/pi/compact.js`). Native
 automatic compaction does not get those instructions.
 
+A manual summary failure with a network shape (connection error, refused or
+reset socket, timeout, DNS failure) is retried once after a short delay, because
+every observed instance of that shape succeeded on the immediate retry. Real
+failures — cancelled compaction, nothing to compact, invalid output — pass
+straight through; a retry there would invent a summary nobody asked for. The
+retry logs the failure and the delay, so a timer journal shows both attempts.
+
 `src/compaction-policy.js` installs the provider reasoning-budget policy as an
 operation-scoped extension factory for both the live runtime and that
 subprocess; `extensions/compaction-reasoning-budget.js` is the same policy for

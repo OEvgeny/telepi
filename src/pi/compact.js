@@ -45,6 +45,38 @@ export const COMPACTION_NOTICE =
   "The next user message is new work. Answer that message. Do not re-send or " +
   "re-answer a previous exchange that was already concluded before the compaction.";
 
+// A timer that fires while a model endpoint is flapping should not need a human
+// hand-run: every observed network-shaped compaction failure succeeded on the
+// very next attempt. Only that shape is retried. A cancelled compaction, a
+// session with nothing to say, or any other real failure passes straight
+// through — retrying those would invent a summary nobody asked for.
+const NETWORK_FAILURE_PATTERN = /connection error|could not establish|enetunreach|enetdown|enotfound|econnrefused|econnreset|ehostunreach|etimedout|network is unreachable|temporary failure in name resolution|request timed out|proxy error|fetch failed/i;
+
+export function isNetworkShapedCompactionError(error) {
+  const parts = [];
+  let current = error;
+  for (let depth = 0; current && depth < 3; depth += 1) {
+    parts.push(current.message, current.code);
+    current = current.cause;
+  }
+  return NETWORK_FAILURE_PATTERN.test(parts.filter(Boolean).join("\n"));
+}
+
+export async function compactWithRetry(session, instructions, options = {}) {
+  const retryDelayMs = options.retryDelayMs ?? 30_000;
+  const sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const log = options.log ?? console.error;
+  try {
+    return await session.compact(instructions);
+  } catch (error) {
+    if (!isNetworkShapedCompactionError(error)) throw error;
+    const message = error instanceof Error ? error.message : String(error);
+    log(`compact: network-shaped failure (${message}); retrying once in ${Math.round(retryDelayMs / 1000)}s`);
+    if (retryDelayMs > 0) await sleep(retryDelayMs);
+    return await session.compact(instructions);
+  }
+}
+
 export async function compactPiSession(config, topic, instructions, options = {}) {
   const pi = await loadPiModule();
   const spec = buildTopicRuntimeSpec(config, topic, { infrastructureAgentDir: pi.getAgentDir() });
@@ -110,7 +142,9 @@ export async function compactPiSession(config, topic, instructions, options = {}
   }
   const combinedInstructions = buildCompactionInstructions(instructions);
   try {
-    const result = await session.compact(combinedInstructions);
+    const result = await compactWithRetry(session, combinedInstructions, {
+      retryDelayMs: options.retryDelayMs,
+    });
     sessionManager.appendCustomMessageEntry("telepi-compaction-notice", [
       { type: "text", text: COMPACTION_NOTICE },
     ], false);
