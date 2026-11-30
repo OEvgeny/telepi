@@ -31,12 +31,33 @@ const GATEWAY_RATE_LIMITED_TELEGRAM_METHODS = new Set([
 
 export async function createTelegramAdapter(config) {
   const rawClient = new TelegramClient(getBotToken(config));
-  const me = await rawClient.getMe();
+  // Startup reaches Telegram before polling begins. A transient fetch failure
+  // here used to exit the process and leave systemd to restart it; retry the
+  // blip instead, and fail fast only when the error is not transient.
+  const me = await retryTelegramStartupCall(() => rawClient.getMe());
   await configureBotCommands(rawClient, config);
   const adapter = new TelegramAdapter(createTelegramIssueLimiter(rawClient), me);
   adapter.initSentMessageIndex(config);
   console.error(`telepi gateway connected as ${me.first_name} (@${me.username || "unknown"})`);
   return adapter;
+}
+
+export async function retryTelegramStartupCall(call, {
+  attempts = 5,
+  baseDelayMs = 1000,
+  sleepFn = sleep,
+  log = console.error,
+} = {}) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await call();
+    } catch (error) {
+      if (attempt >= attempts || !isTransientTelegramFailure(error)) throw error;
+      const delayMs = Math.min(30_000, baseDelayMs * 2 ** (attempt - 1));
+      log(`Telegram startup call failed (attempt ${attempt}), retrying in ${delayMs}ms: ${error.message}`);
+      await sleepFn(delayMs);
+    }
+  }
 }
 
 class TelegramAdapter {
@@ -734,7 +755,7 @@ async function sendMessageWithRateLimitRetry(telegram, payload, maxRetries = 1) 
 }
 
 function isTransientTelegramFailure(error) {
-  return /timed out|fetch failed|bad gateway|service unavailable|gateway timeout|\b(?:ECONNRESET|ECONNREFUSED|EAI_AGAIN|ETIMEDOUT)\b/i
+  return /timed out|fetch failed|connection error|could not establish|network is unreachable|bad gateway|service unavailable|gateway timeout|\b(?:ECONNRESET|ECONNREFUSED|ECONNABORTED|ENETUNREACH|ENETDOWN|ENOTFOUND|EHOSTUNREACH|EAI_AGAIN|ETIMEDOUT)\b/i
     .test(String(error?.message || error || ""));
 }
 

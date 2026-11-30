@@ -96,6 +96,11 @@ update prompt; 512 completed it).
 queries and widget queries are answered without waking the model; button data
 and normal messages enter the gateway broker as the user's next turn.
 
+Startup resolves the bot identity before polling. A transient failure there
+(network shape, bad gateway, gateway timeout) is retried with backoff — 1s, 2s,
+4s, 8s — instead of exiting the process; a permanent failure such as a rejected
+token still fails fast.
+
 Telegram widgets (Bot API 10.4) are small sandboxed HTML programs. A tap
 arrives as a widget query that must be answered within 15 seconds and can
 carry at most 64 bytes of state. Telepi answers first, mirrors the absolute
@@ -117,7 +122,7 @@ broker prompts carry a provenance header.
 |------|----------|
 | `.telepi/gateway.log` | Gateway stdout and stderr, including crash traces. |
 | `.telepi/pi-sessions/*.jsonl` | Pi transcripts, append-only history and the authority for what a turn actually produced. |
-| `.telepi/cache/crashes/` | Machine-readable records of uncaught errors, rejections, and abnormal exits. |
+| `.telepi/cache/crashes/` | Machine-readable records of uncaught errors, rejections, fatal startup failures, and abnormal exits. |
 | `.telepi/cache/gateway-inflight-debug.json` | Bounded snapshot of in-flight work; a debugging aid, never restored. |
 | `.telepi/cache/button-callbacks.jsonl` | Button definitions per keyboard token. |
 

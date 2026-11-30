@@ -116,8 +116,17 @@ export function installCrashDiagnostics({
   processRef.on("unhandledRejection", onRejection);
   processRef.on("uncaughtException", onException);
   processRef.on("exit", onExit);
+  // A failure that the caller handles itself (main().catch) never reaches
+  // uncaughtException, so the exit record would only say "exited with code 1".
+  // Record the real error first and suppress the generic exit record.
+  const recordFatal = (error) => {
+    if (exiting) return;
+    exiting = true;
+    recorder.record("fatal", error);
+  };
   return {
     recorder,
+    recordFatal,
     uninstall() {
       processRef.off("unhandledRejection", onRejection);
       processRef.off("uncaughtException", onException);

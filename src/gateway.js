@@ -54,6 +54,7 @@ const configPath = process.argv.includes("--config")
 const lastPromptByTopic = new Map();
 let queuePersistence;
 let durableDriver;
+let crashDiagnostics;
 
 async function main() {
   const piCliPath = resolvePiCliPath();
@@ -65,7 +66,7 @@ async function main() {
   const config = getConfig();
   // Installed before any network or spawn work so the first abnormal exit is
   // already recorded. In-flight state is read lazily at crash time.
-  installCrashDiagnostics({
+  crashDiagnostics = installCrashDiagnostics({
     cacheDir: config.project.cache_dir,
     snapshot: () => (queuePersistence ? serializePendingQueue(queuePersistence.inFlight) : null),
   });
@@ -1005,5 +1006,6 @@ function writePendingQueueSnapshot(path, snapshot) {
 
 main().catch((error) => {
   console.error(error.stack || error.message);
+  crashDiagnostics?.recordFatal?.(error);
   process.exit(1);
 });

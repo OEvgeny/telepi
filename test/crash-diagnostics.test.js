@@ -175,3 +175,34 @@ test("crash diagnostics keep only the newest records", async (t) => {
   assert.equal(files.length, 3);
   assert.match(files[0], /07-00-02/);
 });
+
+test("a fatal startup error is recorded instead of a generic exit record", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "telepi-crash-fatal-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const processRef = new EventEmitter();
+  const exits = [];
+  const { recorder, recordFatal } = installCrashDiagnostics({
+    cacheDir: directory,
+    log: () => {},
+    processRef,
+    exit: (code) => {
+      exits.push(code);
+      processRef.emit("exit", code);
+    },
+    now: () => new Date("2026-10-30T07:35:28.000Z"),
+    pid: 9,
+    uptime: () => 2,
+    memory: () => ({ rss: 1, heapTotal: 1, heapUsed: 1, external: 1, arrayBuffers: 1 }),
+  });
+
+  // main().catch handles its own rejection, so no uncaughtException fires.
+  recordFatal(new TypeError("fetch failed"));
+  processRef.emit("exit", 1);
+
+  const files = await readdir(recorder.dir);
+  assert.deepEqual(files, ["2026-10-30T07-35-28-000Z-fatal.json"]);
+  const record = JSON.parse(await readFile(join(recorder.dir, files[0]), "utf8"));
+  assert.equal(record.kind, "fatal");
+  assert.equal(record.error.name, "TypeError");
+  assert.equal(record.error.message, "fetch failed");
+});
