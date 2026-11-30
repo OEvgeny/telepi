@@ -73,3 +73,13 @@ printf '100\\n' > "$FAKE_CGROUP_PROCS"
   assert.match(result.stderr, /asking Durable host to drain and close: 200 201/);
   assert.equal(readFileSync(restartMarker, "utf8"), "yes\n");
 });
+
+test("the safe restart worker does not wait on a zombie pi PID", () => {
+  const safe = readFileSync(new URL("../scripts/safe-gateway-restart.sh", import.meta.url), "utf8");
+  // kill -0 succeeds for an unreaped child; a parked worker lets the gateway
+  // start the next turn before the restart, and the restart loses its window.
+  assert.doesNotMatch(safe, /kill -0 "\$WAIT_PID"/);
+  assert.match(safe, /ps -o stat= -p "\$pid"/);
+  assert.match(safe, /"\$state" != Z\*/);
+  assert.match(safe, /waited for pi process/);
+});

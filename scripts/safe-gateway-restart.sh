@@ -78,15 +78,27 @@ report_failure() {
   node bin/telepi.js topic:send --topic "$TOPIC" --quote --text "$text" >/dev/null 2>&1 || true
 }
 
+# kill -0 also succeeds for a zombie, which a just-exited pi child can briefly
+# be before its gateway parent reaps it. Waiting on that costs the worker the
+# window it needs: the gateway can start the next turn in the live session while
+# the worker is still parked. Treat a zombie as exited.
+pid_is_running() {
+  local pid="$1" state
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  state="$(ps -o stat= -p "$pid" 2>/dev/null | tr -d '[:space:]')"
+  [[ -n "$state" && "$state" != Z* ]]
+}
+
 if [[ -n "$WAIT_PID" && "$WAIT_PID" =~ ^[0-9]+$ ]]; then
   started_waiting_at=$(date +%s)
-  while kill -0 "$WAIT_PID" 2>/dev/null; do
+  while pid_is_running "$WAIT_PID"; do
     if (( WAIT_TIMEOUT_SECONDS > 0 && $(date +%s) - started_waiting_at >= WAIT_TIMEOUT_SECONDS )); then
       report_failure "⚠️ Safe gateway restart worker timed out waiting for pi process $WAIT_PID to exit. No restart attempted. Log: $ROOT/$LOG"
       exit 1
     fi
     sleep 1
   done
+  printf 'waited for pi process %s until %s\n' "$WAIT_PID" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$ROOT/$LOG"
 fi
 
 RESTART_COMMAND="$ROOT/scripts/restart-gateway-when-idle.sh"
@@ -168,7 +180,7 @@ set +e
 (
   cd "$WORK_DIR"
   "$PI_BIN" "${PI_ARGS[@]}" "$PROMPT"
-) >"$ROOT/$LOG" 2>&1
+) >>"$ROOT/$LOG" 2>&1
 code=$?
 set -e
 
