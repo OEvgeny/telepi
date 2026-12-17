@@ -109,3 +109,81 @@ test("compaction checkpoint keeps the exact model context without summarized his
     rmSync(sessionDir, { recursive: true, force: true });
   }
 });
+
+test("compaction checkpoint preserves baseline system tool loadout before firstKeptEntryId", () => {
+  const sessionDir = mkdtempSync(join(tmpdir(), "telepi-checkpoint-tools-"));
+  const cwd = process.cwd();
+  try {
+    const source = pi.SessionManager.create(cwd, sessionDir, { id: "source-tools-session" });
+    const initialTools = [
+      { name: "read", description: "Read", parameters: {} },
+      { name: "bash", description: "Bash", parameters: {} },
+      { name: "edit", description: "Edit", parameters: {} },
+      { name: "write", description: "Write", parameters: {} },
+    ];
+    source.appendMessage({
+      role: "system",
+      content: "sys",
+      toolsAdded: initialTools,
+      timestamp: 1,
+    });
+    source.appendMessage({ role: "user", content: [{ type: "text", text: "old prompt" }], timestamp: 2 });
+    source.appendMessage(assistant([{ type: "text", text: "old reply" }], "stop", 3));
+    const firstKeptEntryId = source.appendMessage({
+      role: "user",
+      content: [{ type: "text", text: "kept prompt" }],
+      timestamp: 4,
+    });
+    // Mid-tail system delta before compaction should be folded into the baseline snapshot.
+    source.appendMessage({
+      role: "system",
+      content: "",
+      toolsAdded: [{ name: "generate_image", description: "Gen", parameters: {} }],
+      timestamp: 5,
+    });
+    source.appendMessage(assistant([{ type: "text", text: "kept reply" }], "stop", 6));
+    source.appendCompaction("summary", firstKeptEntryId, 100);
+
+    const sourceFile = source.getSessionFile();
+    const sourceContext = source.buildSessionContext();
+    const result = createCompactionCheckpoint(pi.SessionManager, {
+      sessionManager: source,
+      sourceFile,
+      sessionsDir: sessionDir,
+      entityDir: cwd,
+      sessionId: "checkpoint-tools-session",
+      now: new Date("2026-12-04T06:00:00.000Z"),
+    });
+
+    const rows = readFileSync(result.file, "utf8").trim().split("\n").map(JSON.parse);
+    assert.equal(rows[1].type, "message");
+    assert.equal(rows[1].message.role, "system");
+    assert.equal(rows[1].parentId, null);
+    assert.equal(rows[2].id, firstKeptEntryId);
+    assert.equal(rows[2].parentId, rows[1].id);
+
+    const checkpoint = pi.SessionManager.open(result.file, sessionDir, cwd);
+    assert.deepEqual(checkpoint.buildSessionContext(), sourceContext);
+
+    // Append a post-checkpoint delta system message (like a newly installed extension)
+    // and verify replaying role=system entries keeps all built-in tools intact.
+    checkpoint.appendMessage({
+      role: "system",
+      content: "",
+      toolsAdded: [{ name: "extra_tool", description: "Extra", parameters: {} }],
+      timestamp: 7,
+    });
+    const active = new Set();
+    for (const entry of checkpoint.getBranch()) {
+      if (entry.type === "message" && entry.message?.role === "system") {
+        for (const t of entry.message.toolsRemoved ?? []) active.delete(t.name);
+        for (const t of entry.message.toolsAdded ?? []) active.add(t.name);
+      }
+    }
+    for (const name of ["read", "bash", "edit", "write", "generate_image", "extra_tool"]) {
+      assert.equal(active.has(name), true, `expected tool ${name} to remain active`);
+    }
+  } finally {
+    rmSync(sessionDir, { recursive: true, force: true });
+  }
+});

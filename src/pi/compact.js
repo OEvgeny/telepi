@@ -219,13 +219,46 @@ export function createCompactionCheckpoint(SessionManager, options) {
     throw new Error(`Compaction firstKeptEntryId is not on the retained branch: ${compaction.firstKeptEntryId}`);
   }
 
-  const copiedEntries = branch.slice(firstKeptIndex).map((entry, index) => (
-    index === 0 ? { ...entry, parentId: null } : { ...entry }
-  ));
+  const usedIds = new Set(branch.slice(firstKeptIndex).map((entry) => entry.id));
+  const preCompaction = branch.slice(firstKeptIndex, compactionIndex);
+  const postCompaction = branch.slice(compactionIndex);
+  const hasCompactionSystemMessage = compaction.systemMessage?.role === "system";
+  const retainedPreCompaction = hasCompactionSystemMessage
+    ? preCompaction.filter((entry, index) => (
+      index === 0 || !(entry.type === "message" && entry.message?.role === "system")
+    ))
+    : preCompaction;
+
+  const copiedEntries = [];
+  let previousId = null;
+
+  // Pi 1.8+ restores the active tool loadout by replaying `role: "system"`
+  // message entries on the branch, ignoring `compaction.systemMessage`. Without
+  // a root system entry before `firstKeptEntryId`, the first post-checkpoint
+  // tool delta becomes the entire replayed loadout and drops built-in tools
+  // (`read`, `bash`, `edit`, `write`). Placing the compaction's system snapshot
+  // before `firstKeptEntryId` keeps `buildSessionContext()` identical while
+  // giving tool restoration the full baseline loadout.
+  if (hasCompactionSystemMessage && !(retainedPreCompaction[0]?.type === "message" && retainedPreCompaction[0].message?.role === "system")) {
+    const baselineId = freshEntryId(usedIds);
+    copiedEntries.push({
+      type: "message",
+      id: baselineId,
+      parentId: null,
+      timestamp: compaction.timestamp || now.toISOString(),
+      message: compaction.systemMessage,
+    });
+    previousId = baselineId;
+  }
+
+  for (const entry of [...retainedPreCompaction, ...postCompaction]) {
+    copiedEntries.push({ ...entry, parentId: previousId });
+    previousId = entry.id;
+  }
+
   const sourceContext = sessionManager.buildSessionContext();
   const sourceHeader = sessionManager.getHeader();
   const timestamp = now.toISOString();
-  const usedIds = new Set(copiedEntries.map((entry) => entry.id));
   const contextSettingEntries = [];
   let settingParentId = copiedEntries.at(-1)?.id || null;
   if (sourceContext.model) {
